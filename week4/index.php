@@ -2,15 +2,62 @@
 require __DIR__ . '/connect.php';
 require __DIR__ . '/functions.php';
 
-$stmt = $pdo->prepare(
-    'SELECT c.CourseID, c.Title, c.Description, c.Image, c.Alt, c.Length,
-            c.ThumbnailFile, l.LevelName AS Level
-     FROM Course c
-     INNER JOIN Level l ON c.LevelID = l.LevelID
-     ORDER BY c.CourseID'
+$search = trim($_GET['q'] ?? '');
+$levelId = filter_var(
+    $_GET['level'] ?? '',
+    FILTER_VALIDATE_INT
 );
+$page = max(1, (int) ($_GET['page'] ?? 1));
+$perPage = 10;
+
+$where = [];
+$params = [];
+
+if ($search !== '') {
+    $where[] = 'c.Title LIKE :search';
+    $params['search'] = '%' . $search . '%';
+}
+if ($levelId !== false && $levelId > 0) {
+    $where[] = 'c.LevelID = :level';
+    $params['level'] = $levelId;
+}
+
+// $where holds only fixed SQL text; every user value is bound below.
+$whereSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
+
+$fromSql = ' FROM Course c
+             INNER JOIN Level l ON c.LevelID = l.LevelID';
+
+// Count with the SAME FROM, JOIN and WHERE.
+$count = $pdo->prepare('SELECT COUNT(*)' . $fromSql . $whereSql);
+$count->execute($params);
+$totalRecords = (int) $count->fetchColumn();
+
+$totalPages = max(1, (int) ceil($totalRecords / $perPage));
+
+// Fix an out-of-range page before working out the offset.
+$page = min($page, $totalPages);
+$offset = ($page - 1) * $perPage;
+
+$sql = 'SELECT c.CourseID, c.Title, c.Description, c.Image, c.Alt, c.Length,
+               c.ThumbnailFile, l.LevelName AS Level'
+     . $fromSql . $whereSql
+     . ' ORDER BY c.CourseID'
+     . ' LIMIT :limit OFFSET :offset';
+
+$stmt = $pdo->prepare($sql);
+foreach ($params as $key => $value) {
+    $stmt->bindValue(':' . $key, $value);
+}
+$stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
+$stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
 $stmt->execute();
 $featuredCourses = $stmt->fetchAll();
+
+// The levels for the filter dropdown
+$levels = $pdo->query(
+    'SELECT LevelID, LevelName FROM Level ORDER BY LevelID'
+)->fetchAll();
 
 $stmt = $pdo->prepare(
     'SELECT c.CourseID, c.Title, c.Description, c.Image, c.Alt, c.Length,
@@ -27,7 +74,9 @@ $stmt = $pdo->prepare('SELECT SUM(Length) FROM Course');
 $stmt->execute();
 $totalWeeks = (int) $stmt->fetchColumn();
 
-$courseSummaries = getCourseSummaries($featuredCourses);
+$stmt = $pdo->prepare('SELECT Title, Length FROM Course ORDER BY CourseID');
+$stmt->execute();
+$courseSummaries = getCourseSummaries($stmt->fetchAll());
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -62,16 +111,34 @@ $courseSummaries = getCourseSummaries($featuredCourses);
 				<h2>Featured Courses</h2>
 				<p>Courses and modules covered on this platform.</p>
 
+				<form method="get" action="index.php">
+					<input type="search" name="q" placeholder="Search courses"
+					       value="<?= htmlspecialchars($search) ?>">
+
+					<select name="level">
+						<option value="">All levels</option>
+						<?php foreach ($levels as $l): ?>
+							<option value="<?= (int) $l['LevelID'] ?>"
+								<?= (int) $l['LevelID'] === $levelId ? 'selected' : '' ?>>
+								<?= htmlspecialchars($l['LevelName']) ?>
+							</option>
+						<?php endforeach; ?>
+					</select>
+
+					<button type="submit">Search</button>
+					<a href="index.php">Reset</a>
+				</form>
+
 				<div class="course-grid">
 					<?php if (!$featuredCourses): ?>
 						<p>No records found.</p>
 					<?php endif; ?>
 					<?php foreach ($featuredCourses as $course): ?>
 						<article class="course-card">
-							<?php if (!empty($course['Image'])): ?>
-								<img src="<?= htmlspecialchars($course['Image']) ?>" alt="<?= htmlspecialchars($course['Alt'] ?? $course['Title']) ?>">
-							<?php elseif (!empty($course['ThumbnailFile'])): ?>
+							<?php if (!empty($course['ThumbnailFile'])): ?>
 								<img src="uploads/<?= rawurlencode($course['ThumbnailFile']) ?>" alt="<?= htmlspecialchars($course['Title']) ?>">
+							<?php elseif (!empty($course['Image'])): ?>
+								<img src="<?= htmlspecialchars($course['Image']) ?>" alt="<?= htmlspecialchars($course['Alt'] ?? $course['Title']) ?>">
 							<?php else: ?>
 								<img src="images/placeholder.png" alt="">
 							<?php endif; ?>
@@ -86,6 +153,21 @@ $courseSummaries = getCourseSummaries($featuredCourses);
 						</article>
 					<?php endforeach; ?>
 				</div>
+
+				<?php
+				// Keep the search and filter values in every page link.
+				for ($i = 1; $i <= $totalPages; $i++) {
+					$linkParams = ['page' => $i];
+					if ($search !== '') {
+						$linkParams['q'] = $search;
+					}
+					if ($levelId !== false && $levelId > 0) {
+						$linkParams['level'] = $levelId;
+					}
+					$url = 'index.php?' . http_build_query($linkParams);
+					echo '<a href="' . htmlspecialchars($url) . '">' . $i . '</a> ';
+				}
+				?>
 			</section>
 
 			<section id="beginner" class="study-block">
@@ -98,10 +180,10 @@ $courseSummaries = getCourseSummaries($featuredCourses);
 					<?php endif; ?>
 					<?php foreach ($beginnerCourses as $course): ?>
 						<article class="course-card">
-							<?php if (!empty($course['Image'])): ?>
-								<img src="<?= htmlspecialchars($course['Image']) ?>" alt="<?= htmlspecialchars($course['Alt'] ?? $course['Title']) ?>">
-							<?php elseif (!empty($course['ThumbnailFile'])): ?>
+							<?php if (!empty($course['ThumbnailFile'])): ?>
 								<img src="uploads/<?= rawurlencode($course['ThumbnailFile']) ?>" alt="<?= htmlspecialchars($course['Title']) ?>">
+							<?php elseif (!empty($course['Image'])): ?>
+								<img src="<?= htmlspecialchars($course['Image']) ?>" alt="<?= htmlspecialchars($course['Alt'] ?? $course['Title']) ?>">
 							<?php else: ?>
 								<img src="images/placeholder.png" alt="">
 							<?php endif; ?>

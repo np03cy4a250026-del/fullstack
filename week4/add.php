@@ -35,19 +35,67 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
+    $maxSize = 2 * 1024 * 1024; // 2 MB
+    $allowed = [
+        'image/jpeg' => 'jpg',
+        'image/png' => 'png',
+        'image/webp' => 'webp',
+    ];
+    $thumbnailFile = null;
+    $uploadedPath = null;
+    $mime = null;
+    $file = $_FILES['file'] ?? null;
+
+    // 1. Validate only. Nothing is saved yet.
+    if ($file !== null && $file['error'] !== UPLOAD_ERR_NO_FILE) {
+        if ($file['error'] !== UPLOAD_ERR_OK) {
+            $errors[] = 'The upload failed. Please try again.';
+        } elseif ($file['size'] > $maxSize) {
+            $errors[] = 'File is too large (maximum 2 MB).';
+        } else {
+            $finfo = new finfo(FILEINFO_MIME_TYPE);
+            $mime = $finfo->file($file['tmp_name']); // the real type
+            if (!isset($allowed[$mime])) {
+                $errors[] = 'Only JPG, PNG or WEBP images are allowed.';
+                $mime = null;
+            }
+        }
+    }
+
+    // 2. Move the file only when every check has passed.
+    if (!$errors && $mime !== null) {
+        $thumbnailFile = bin2hex(random_bytes(16)) . '.' . $allowed[$mime];
+        $uploadedPath = __DIR__ . '/uploads/' . $thumbnailFile;
+        if (!move_uploaded_file($file['tmp_name'], $uploadedPath)) {
+            $errors[] = 'The image could not be saved.';
+            $thumbnailFile = null;
+            $uploadedPath = null;
+        }
+    }
+
+    // 3. Save to the database.
     if (!$errors) {
-        $stmt = $pdo->prepare(
-            'INSERT INTO Course (Title, Description, Length, LevelID)
-             VALUES (:title, :description, :length, :level)'
-        );
-        $stmt->execute([
-            'title' => $title,
-            'description' => $description,
-            'length' => $length,
-            'level' => $levelId,
-        ]);
-        header('Location: index.php');
-        exit;
+        try {
+            $stmt = $pdo->prepare(
+                'INSERT INTO Course (Title, Description, Length, LevelID, ThumbnailFile)
+                 VALUES (:title, :description, :length, :level, :thumbnail)'
+            );
+            $stmt->execute([
+                'title' => $title,
+                'description' => $description,
+                'length' => $length,
+                'level' => $levelId,
+                'thumbnail' => $thumbnailFile, // NULL when no file was chosen
+            ]);
+            header('Location: index.php');
+            exit;
+        } catch (PDOException $e) {
+            if ($uploadedPath !== null && is_file($uploadedPath)) {
+                unlink($uploadedPath); // remove the unused new upload
+            }
+            error_log($e->getMessage());
+            $errors[] = 'The record could not be saved. Please try again.';
+        }
     }
 }
 
@@ -92,7 +140,7 @@ $levels = $pdo->query(
 			<?php endforeach; ?>
 			</ul>
 		<?php endif; ?>
-		<form method="post">
+		<form method="post" enctype="multipart/form-data">
 			<label for="title">Title</label>
 			<input type="text" id="title" name="title"
 			       value="<?= htmlspecialchars($title) ?>">
@@ -115,6 +163,10 @@ $levels = $pdo->query(
 					</option>
 				<?php endforeach; ?>
 			</select>
+
+			<label for="file">Image (JPG, PNG or WEBP, maximum 2 MB)</label>
+			<input type="file" id="file" name="file"
+			       accept="image/jpeg,image/png,image/webp">
 
 			<button type="submit">Add course</button>
 		</form>

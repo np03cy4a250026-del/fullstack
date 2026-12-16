@@ -25,6 +25,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'DELETE FROM Course WHERE CourseID = :id'
         );
         $del->execute(['id' => $id]);
+        if (!empty($course['ThumbnailFile'])) {
+            $path = __DIR__ . '/uploads/'
+                . basename($course['ThumbnailFile']);
+            if (is_file($path)) {
+                unlink($path);
+            }
+        }
         header('Location: index.php');
         exit;
     } catch (PDOException $e) {
